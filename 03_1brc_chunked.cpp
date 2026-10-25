@@ -419,7 +419,7 @@ int CompareStationNames(const void* h1, const void* h2, void* arg)
     return strcmp(names[hash1], names[hash2]);
 }
 
-void MergeStations(Stations* stations, u32 NUM_THREADS, HashesArray hashes)
+void MergeStations(Stations* stations, u32 numThreads, HashesArray hashes)
 {
     Stations merged;
     for (u32 i = 0; i < hashes.curIdx; i++)
@@ -436,7 +436,7 @@ void MergeStations(Stations* stations, u32 NUM_THREADS, HashesArray hashes)
         s16 min = stations[0].data[hash].min;
         s32 total = stations[0].data[hash].total;
         u32 occurrences = stations[0].data[hash].occurrences;
-        for (u32 threadIdx = 1; threadIdx < NUM_THREADS; threadIdx++)
+        for (u32 threadIdx = 1; threadIdx < numThreads; threadIdx++)
         {
             max = max < stations[threadIdx].data[hash].max ? stations[threadIdx].data[hash].max : max;
             min = stations[threadIdx].data[hash].min < min ? stations[threadIdx].data[hash].min : min;
@@ -464,7 +464,13 @@ int main(int argc, char** argv)
 {
     if (argc != 2 && argc != 3)
     {
-        fprintf(stderr, "Usage: %s filename\n", argv[0]);
+        fprintf(stderr, "Usage: %s filename [num_threads]\n", argv[0]);
+        return 1;
+    }
+    u32 numThreads = ParseNumThreads(argc, argv);
+    if (numThreads == 0)
+    {
+        return 1;
     }
     signal(SIGUSR1, handle_child_signal);
     pid_t pid = fork();
@@ -480,16 +486,15 @@ int main(int argc, char** argv)
         u64 fileSize = GetFileSize(argv[1]);
 
         const u64 CHUNK_SIZE = 1024*1024*16; // 2 MB
-        const int NUM_THREADS = 16;
 
         u8* buf = (u8*)mmap(NULL, fileSize, PROT_READ, MAP_PRIVATE, fd, 0);
         Context1BRC ctx(buf, fileSize, CHUNK_SIZE);
 
-        ThreadParams params[NUM_THREADS];
-        Stations* stationsAll = new Stations[NUM_THREADS];
+        ThreadParams params[MAX_THREADS];
+        Stations* stationsAll = new Stations[numThreads]();
         
-        pthread_t threads[NUM_THREADS];
-        for (u32 i = 0; i < NUM_THREADS; i++)
+        pthread_t threads[MAX_THREADS];
+        for (u32 i = 0; i < numThreads; i++)
         {
             params[i].threadIdx = i;
             params[i].context = &ctx;
@@ -497,11 +502,11 @@ int main(int argc, char** argv)
             pthread_create(&threads[i], nullptr, ThreadEntryJobPool, &params[i]);
         }
 
-        for (u32 i = 0; i < NUM_THREADS; i++)
+        for (u32 i = 0; i < numThreads; i++)
         {
             pthread_join(threads[i], nullptr);
         }
-        MergeStations(stationsAll, NUM_THREADS, ctx.hashes);
+        MergeStations(stationsAll, numThreads, ctx.hashes);
         delete[] stationsAll;
         munmap(buf, fileSize);
         close(fd);

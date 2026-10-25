@@ -16,6 +16,29 @@ cd build && cmake ..
 make
 ```
 
+# Generating measurements
+
+`scripts/create_measurements.cpp` is a single-threaded C++ port of the challenge's Java generator, using the same 413 weather stations and temperature distribution. No Java required; it is built along with the other targets.
+```
+./build/create_measurements 1000000000            # writes measurements.txt (~13GB, about a minute)
+./build/create_measurements 1000000 small.txt     # optional output path
+```
+
+# Running
+
+Each implementation takes the measurements file and an optional thread count (default 16, max 256):
+```
+./build/1brc_simd measurements.txt 8
+```
+
+# Benchmarking
+
+`scripts/benchmark.py` builds all implementations, times each one over several runs at a range of thread counts (powers of two up to your CPU count by default), and saves a graph of time against threads with min/max error bars, plus a CSV of the results (requires matplotlib).
+```
+python3 scripts/benchmark.py measurements.txt --runs 5 --output benchmark.png
+python3 scripts/benchmark.py measurements.txt --threads 4,8,12,16
+```
+
 # main ideas
 - fixed point parsing of xy.z fp numbers into xyz integers
 - have several independent streams of execution within one thread (i.e. breaking dependencies so that the main parsing loop can be unrolled into multiple streams of execution to be better for modern superscalar architecture CPUs)

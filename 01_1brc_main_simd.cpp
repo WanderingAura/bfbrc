@@ -14,7 +14,6 @@ const constexpr u32 MAX_WEATHER_STATION_NUM = 500;
 const constexpr u32 MAX_STATION_NAME_LEN = 32;
 const constexpr u32 HASH_TABLE_LEN = 64 * 1024;
 static_assert(HASH_TABLE_LEN == 0x10000, "we currently use uint16 overflow to calc the hash, so length must be this");
-const constexpr u32 NUM_THREADS = 16;
 
 typedef struct StationDataTag_
 {
@@ -37,8 +36,8 @@ typedef struct
     u32 stationCount;
 } Stations;
 
-Stations stations[NUM_THREADS];
-void MergeStations(Stations* merged)
+Stations* stations;
+void MergeStations(Stations* merged, u32 numThreads)
 {
     for (u32 i = 0; i < HASH_TABLE_LEN; i++)
     {
@@ -49,11 +48,11 @@ void MergeStations(Stations* merged)
             continue;
         }
         
-        u32 max = stations[0].data[i].max;
-        u32 min = stations[0].data[i].min;
-        u32 total = stations[0].data[i].total;
+        s32 max = stations[0].data[i].max;
+        s32 min = stations[0].data[i].min;
+        s32 total = stations[0].data[i].total;
         u32 occurrences = stations[0].data[i].occurrences;
-        for (u32 threadIdx = 1; threadIdx < NUM_THREADS; threadIdx++)
+        for (u32 threadIdx = 1; threadIdx < numThreads; threadIdx++)
         {
             max = max < stations[threadIdx].data[i].max ? stations[threadIdx].data[i].max : max;
             min = stations[threadIdx].data[i].min < min ? stations[threadIdx].data[i].min : min;
@@ -88,8 +87,8 @@ SplitPoints SplitLineSIMD(const char* line)
     __m256i sc = _mm256_set1_epi8(';');
     __m256i nl = _mm256_set1_epi8('\n');
 
-    __m256 semicolon_cmp = _mm256_cmpeq_epi8(data, sc);
-    __m256 newline_cmp = _mm256_cmpeq_epi8(data, nl);
+    __m256i semicolon_cmp = _mm256_cmpeq_epi8(data, sc);
+    __m256i newline_cmp = _mm256_cmpeq_epi8(data, nl);
 
     u32 semicolon_mask = _mm256_movemask_epi8(semicolon_cmp);
     u32 newline_mask = _mm256_movemask_epi8(newline_cmp);
@@ -260,7 +259,7 @@ u32 GetNewLineIdxSIMD(u8* start)
 
     __m256i nl = _mm256_set1_epi8('\n');
 
-    __m256 newline_cmp = _mm256_cmpeq_epi8(data, nl);
+    __m256i newline_cmp = _mm256_cmpeq_epi8(data, nl);
 
     u32 newline_mask = _mm256_movemask_epi8(newline_cmp);
 
@@ -311,15 +310,12 @@ void WriteStationData(const Stations& stations)
     fwrite("\n\n", 1, 2, file);
     fclose(file);
 }
-void Run1BRC(const char* name, u64 count)
+void Run1BRC(const char* name, u64 count, u32 numThreads)
 {
     static const u32 PADDING = 512;
     Stations totalStations;
 
-    for (u32 i = 0; i < NUM_THREADS; i++)
-    {
-        stations[i] = {};
-    }
+    stations = new Stations[numThreads]();
     int fd = open(name, O_RDONLY);
     if (fd < 0)
     {
@@ -332,13 +328,13 @@ void Run1BRC(const char* name, u64 count)
         fprintf(stderr, "memory map failed\n");
     }
     // madvise(buf, count, MADV_WILLNEED);
-    u64 splitIndices[NUM_THREADS+1];
-    NWaySplitNumber(count, splitIndices, NUM_THREADS);
-    MoveSplitsToNewlines(buf, splitIndices, NUM_THREADS);
+    u64 splitIndices[MAX_THREADS+1];
+    NWaySplitNumber(count, splitIndices, numThreads);
+    MoveSplitsToNewlines(buf, splitIndices, numThreads);
     
-    pthread_t threads[NUM_THREADS];
-    ThreadParams1BRC params[NUM_THREADS];
-    for (u32 i = 0; i < NUM_THREADS; i++)
+    pthread_t threads[MAX_THREADS];
+    ThreadParams1BRC params[MAX_THREADS];
+    for (u32 i = 0; i < numThreads; i++)
     {
         u64 blockSize = splitIndices[i+1] - splitIndices[i];
 
@@ -349,13 +345,14 @@ void Run1BRC(const char* name, u64 count)
         pthread_create(&threads[i], nullptr, ThreadEntry1BRC, &params[i]);
     }
 
-    for (u32 i = 0; i < NUM_THREADS; i++)
+    for (u32 i = 0; i < numThreads; i++)
     {
         pthread_join(threads[i], nullptr);
     }
 
     totalStations = {};
-    MergeStations(&totalStations);
+    MergeStations(&totalStations, numThreads);
+    delete[] stations;
 
     munmap(buf, count);
     close(fd);
@@ -368,9 +365,15 @@ void Run1BRC(const char* name, u64 count)
 int main(int argc, char** argv)
 {
     struct stat fileStat;
-    if (argc != 2)
+    if (argc != 2 && argc != 3)
     {
-        fprintf(stderr, "Usage: %s filename\n", argv[0]);
+        fprintf(stderr, "Usage: %s filename [num_threads]\n", argv[0]);
+        return 1;
+    }
+    u32 numThreads = ParseNumThreads(argc, argv);
+    if (numThreads == 0)
+    {
+        return 1;
     }
 
     int ret = stat(argv[1], &fileStat);
@@ -381,5 +384,5 @@ int main(int argc, char** argv)
 
     u64 fileSize = fileStat.st_size;
 
-    Run1BRC(argv[1], fileSize);
+    Run1BRC(argv[1], fileSize, numThreads);
 }

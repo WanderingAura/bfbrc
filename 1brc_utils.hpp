@@ -21,3 +21,10 @@ typedef u64 b64;
 #define GIGA 1'000'000'000
 
 u64 GetFileSize(const char* name);
+
+#define DEFAULT_NUM_THREADS 16
+#define MAX_THREADS 256
+
+// Parses the optional thread count argument (argv[2]). Returns DEFAULT_NUM_THREADS if it
+// is absent, or 0 if it is not a number in [1, MAX_THREADS].
+u32 ParseNumThreads(int argc, char** argv);

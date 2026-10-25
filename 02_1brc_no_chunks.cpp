@@ -47,7 +47,6 @@ struct ThreadParams1BRC
     u32 threadIdx;
 };
 
-const int NUM_THREADS = 16;
 
 void NWaySplitNumber(u64 count, u64* splitIndices, u32 n)
 {
@@ -255,7 +254,7 @@ u32 GetNewLineIdxSIMD(u8* start)
 
     __m256i nl = _mm256_set1_epi8('\n');
 
-    __m256 newline_cmp = _mm256_cmpeq_epi8(data, nl);
+    __m256i newline_cmp = _mm256_cmpeq_epi8(data, nl);
 
     u32 newline_mask = _mm256_movemask_epi8(newline_cmp);
 
@@ -274,7 +273,7 @@ void MoveSplitsToNewlines(u8* buf, u64* splitIndices, u32 numBlocks)
 }
 
 HashesArray stdLibHashes = {};
-Stations ParseStdLibStations[NUM_THREADS];
+Stations* ParseStdLibStations;
 
 void ParseTempStdLibThreaded(u8* buf, u64 size, u32 threadIdx)
 {
@@ -348,7 +347,7 @@ int CompareStationNames(const void* h1, const void* h2, void* arg)
     return strcmp(names[hash1], names[hash2]);
 }
 
-void MergeStations(Stations* stations, u32 NUM_THREADS, HashesArray hashes)
+void MergeStations(Stations* stations, u32 numThreads, HashesArray hashes)
 {
     Stations merged;
     for (u32 i = 0; i < hashes.curIdx; i++)
@@ -365,7 +364,7 @@ void MergeStations(Stations* stations, u32 NUM_THREADS, HashesArray hashes)
         s16 min = stations[0].data[hash].min;
         s32 total = stations[0].data[hash].total;
         u32 occurrences = stations[0].data[hash].occurrences;
-        for (u32 threadIdx = 1; threadIdx < NUM_THREADS; threadIdx++)
+        for (u32 threadIdx = 1; threadIdx < numThreads; threadIdx++)
         {
             max = max < stations[threadIdx].data[hash].max ? stations[threadIdx].data[hash].max : max;
             min = stations[threadIdx].data[hash].min < min ? stations[threadIdx].data[hash].min : min;
@@ -388,7 +387,13 @@ int main(int argc, char** argv)
 {
     if (argc != 2 && argc != 3)
     {
-        fprintf(stderr, "Usage: %s filename\n", argv[0]);
+        fprintf(stderr, "Usage: %s filename [num_threads]\n", argv[0]);
+        return 1;
+    }
+    u32 numThreads = ParseNumThreads(argc, argv);
+    if (numThreads == 0)
+    {
+        return 1;
     }
     u64 fileSize = GetFileSize(argv[1]);
     int fd = open(argv[1], O_RDONLY);
@@ -398,13 +403,14 @@ int main(int argc, char** argv)
     }
 
     u8* buf = (u8*)mmap(NULL, fileSize, PROT_READ, MAP_PRIVATE, fd, 0);
-    u64 splitIndices[NUM_THREADS+1];
-    NWaySplitNumber(fileSize, splitIndices, NUM_THREADS);
-    MoveSplitsToNewlines(buf, splitIndices, NUM_THREADS);
+    u64 splitIndices[MAX_THREADS+1];
+    NWaySplitNumber(fileSize, splitIndices, numThreads);
+    MoveSplitsToNewlines(buf, splitIndices, numThreads);
     
-    pthread_t threads[NUM_THREADS];
-    ThreadParams1BRC params[NUM_THREADS];
-    for (u32 i = 0; i < NUM_THREADS; i++)
+    ParseStdLibStations = new Stations[numThreads]();
+    pthread_t threads[MAX_THREADS];
+    ThreadParams1BRC params[MAX_THREADS];
+    for (u32 i = 0; i < numThreads; i++)
     {
         u64 blockSize = splitIndices[i+1] - splitIndices[i];
 
@@ -415,11 +421,12 @@ int main(int argc, char** argv)
         pthread_create(&threads[i], nullptr, ThreadEntry1BRCStdLibOptimized, &params[i]);
     }
 
-    for (u32 i = 0; i < NUM_THREADS; i++)
+    for (u32 i = 0; i < numThreads; i++)
     {
         pthread_join(threads[i], nullptr);
     }
-    MergeStations(ParseStdLibStations, NUM_THREADS, stdLibHashes);
+    MergeStations(ParseStdLibStations, numThreads, stdLibHashes);
+    delete[] ParseStdLibStations;
     munmap(buf, fileSize);
     close(fd);
 }

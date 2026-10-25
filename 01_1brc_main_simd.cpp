@@ -163,7 +163,7 @@ static inline s32 CharToDigit(u8 c)
 {
     return c - '0';
 }
-static s64 ParseTemperature(u8* buf, u64 startIndex, u64 newLineIndex)
+[[maybe_unused]] static s64 ParseTemperature(u8* buf, u64 startIndex, u64 newLineIndex)
 {
 
     static s64 POWERS_OF_10[3] = {10, 100, 1000};
@@ -187,6 +187,22 @@ static s64 ParseTemperature(u8* buf, u64 startIndex, u64 newLineIndex)
     return temperature;
 }
 
+// stolen from 1brc's best java implementation (same as 02_1brc_no_chunks.cpp)
+// branchless: the branchy version above mispredicts on the sign and digit count ~0.3 times per row
+static inline s32 ParseTemperatureBranchless(const u8* start)
+{
+    s64 packedNum = *(const s64*)start;
+    s32 decimalPointPos = __builtin_ctzl(~packedNum & 0x10101000UL);
+    int shift = 28 - decimalPointPos;
+    // neg is -1 if negative, 0 otherwise
+    long neg = (~packedNum << 59) >> 63;
+    long designMask = ~(neg & 0xFF);
+    // Align the number to a specific position and transform the ascii to digit value
+    long digits = ((packedNum & designMask) << shift) & 0x0F000F0F00L;
+    long absValue = ((digits * 0x640a0001) >> 32) & 0x3FF;
+    return (absValue ^ neg) - neg;
+}
+
 void Calculate1BRCThread(u8* buf, u64 count, u32 threadIdx)
 {
     u64 index = 0;
@@ -198,9 +214,9 @@ void Calculate1BRCThread(u8* buf, u64 count, u32 threadIdx)
         u64 newlineIndex = index + sp.newline;
 
 #if 1
-        s32 temp = ParseTemperature(buf, semicolonIndex+1, newlineIndex);
+        s32 temp = ParseTemperatureBranchless(buf + semicolonIndex + 1);
 #else
-        s64 temp = ParseTemperature2(buf + semicolonIndex);
+        s32 temp = ParseTemperature(buf, semicolonIndex+1, newlineIndex);
 #endif
         UpdateDataThread(temp, (char*)buf+index, semicolonIndex-index, threadIdx);
         index = newlineIndex+1;
